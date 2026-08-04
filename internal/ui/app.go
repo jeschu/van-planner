@@ -1,74 +1,49 @@
 package ui
 
 import (
-	"fmt"
-
-	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
 	"github.com/jens/van-planner/internal/model"
-	"github.com/jens/van-planner/internal/storage"
 )
 
-type mode int
+type AppState int
 
 const (
-	modeList mode = iota
-	modeCreate
-	modeEdit
-	modeDelete
-	modeCreateCategory
-	modeEditCategory
-	modeDeleteCategory
-	modeProjectList
-	modeHelp
+	StateProjectView AppState = iota
+	StateProjectList
+	StateHelp
+	StateProductEdit
+	StateDeleteDialog
 )
 
 type App struct {
-	data           model.Data
-	storage        *storage.JSONStorage
-	projectManager *storage.ProjectManager
-	list           listModel
-	form           formModel
-	categoryForm   categoryFormModel
-	projectList    projectListModel
-	help           helpModel
-	currentProject string
-	mode           mode
-	quitting       bool
-	message        string
+	width            int
+	height           int
+	state            AppState
+	projectName      string
+	projectView      *ProjectView
+	projectList      *ProjectListView
+	helpView         *HelpView
+	productEditView  *ProductEditView
+	deleteDialog     *DeleteDialogView
+	cursorIndex      int
+	viewportOffset   int
+	horizontalOffset int
+	saveProjectCmd   func() tea.Cmd
 }
 
-func NewApp(s *storage.JSONStorage) (*App, error) {
-	pm := storage.NewProjectManager()
-
-	appConfig, err := pm.LoadAppConfig()
-	if err != nil {
-		appConfig = storage.AppConfig{}
+func NewApp(projectName string, projectView *ProjectView) *App {
+	return &App{
+		state:            StateProjectView,
+		projectName:      projectName,
+		projectView:      projectView,
+		helpView:         NewHelpView(),
+		cursorIndex:      0,
+		viewportOffset:   0,
+		horizontalOffset: 0,
+		saveProjectCmd:   nil,
 	}
-
-	projectName := "default"
-	if appConfig.LastProject != "" && pm.ProjectExists(appConfig.LastProject) {
-		projectName = appConfig.LastProject
-	}
-
-	data, err := pm.LoadProject(projectName)
-	if err != nil {
-		data, err = s.Load()
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	app := &App{
-		data:           data,
-		storage:        storage.NewJSONStorage(fmt.Sprintf("%s/%s.json", storage.ProjectsDir, projectName)),
-		projectManager: pm,
-		list:           newListModel(data, projectName),
-		mode:           modeList,
-		currentProject: projectName,
-	}
-
-	return app, nil
 }
 
 func (a *App) Init() tea.Cmd {
@@ -79,375 +54,337 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		switch msg.String() {
-		case "q", "ctrl+c":
-			if a.mode == modeList || a.mode == modeProjectList {
-				a.quitting = true
-				return a, tea.Quit
-			}
+		case "q":
+			return a, tea.Quit
 		case "ctrl+o":
-			if a.mode == modeList {
-				a.projectList = newProjectListModel(a.projectManager)
-				a.mode = modeProjectList
-				return a, nil
-			}
-		case "ctrl+s":
-			if a.mode == modeList {
-				if err := a.projectManager.SaveProject(a.currentProject, a.data); err != nil {
-					a.message = "Fehler beim Speichern: " + err.Error()
-				} else {
-					a.message = "Projekt gespeichert"
+			if a.state == StateProjectView {
+				a.cursorIndex = a.projectView.cursorIndex
+				a.viewportOffset = a.projectView.viewport.YOffset
+				a.horizontalOffset = a.projectView.horizontalOffset
+				a.state = StateProjectList
+				if a.projectList == nil {
+					a.projectList = NewProjectListView()
 				}
-				return a, nil
-			}
-		case "ctrl+n":
-			if a.mode == modeList {
-				a.projectList = newProjectListModel(a.projectManager)
-				a.mode = modeProjectList
-				return a, nil
-			}
-		case "ctrl+q":
-			if a.mode == modeList {
-				a.projectList = newProjectListModel(a.projectManager)
-				a.mode = modeProjectList
 				return a, nil
 			}
 		case "?":
-			if a.mode == modeList || a.mode == modeProjectList {
-				a.help = newHelpModel()
-				a.mode = modeHelp
+			if a.state == StateProjectView {
+				a.state = StateHelp
+				return a, nil
+			}
+			if a.state == StateHelp {
+				a.state = StateProjectView
+				return a, nil
+			}
+		case "esc":
+			if a.state == StateHelp {
+				a.state = StateProjectView
+				return a, nil
+			}
+			if a.state == StateProjectList {
+				a.state = StateProjectView
+				return a, nil
+			}
+			if a.state == StateProductEdit {
+				a.state = StateProjectView
+				a.restoreProjectViewState()
+				return a, nil
+			}
+			if a.state == StateDeleteDialog {
+				a.state = StateProductEdit
+				return a, nil
+			}
+		case "enter":
+			if a.state == StateProjectList {
+				a.state = StateProjectView
+				return a, nil
+			}
+		case "e":
+			if a.state == StateProjectView {
+				a.cursorIndex = a.projectView.cursorIndex
+				a.viewportOffset = a.projectView.viewport.YOffset
+				a.horizontalOffset = a.projectView.horizontalOffset
+				product := a.projectView.project.Products[a.projectView.cursorIndex]
+				a.productEditView = NewProductEditView(product, a.projectView.project.Categories)
+				a.state = StateProductEdit
 				return a, nil
 			}
 		case "n":
-			if a.mode == modeList {
-				a.form = newFormModel(a.data, nil, a.list.GetCurrentCategory())
-				a.mode = modeCreate
-				return a, textinput.Blink
-			}
-		case "e":
-			if a.mode == modeList && len(a.data.Products) > 0 {
-				idx := a.list.list.Index()
-				if idx < len(a.data.Products) {
-					a.form = newFormModel(a.data, &a.data.Products[idx], "")
-					a.mode = modeEdit
-					return a, textinput.Blink
-				}
-			}
-		case "d":
-			if a.mode == modeList && len(a.data.Products) > 0 {
-				idx := a.list.list.Index()
-				if idx < len(a.data.Products) {
-					a.data.Products = append(a.data.Products[:idx], a.data.Products[idx+1:]...)
-					a.list = newListModel(a.data, a.currentProject)
-					a.message = "Produkt gelöscht"
-					if err := a.storage.Save(a.data); err != nil {
-						a.message = "Fehler beim Speichern: " + err.Error()
-					}
-					return a, nil
-				}
-			}
-		case "K":
-			if a.mode == modeList {
-				a.categoryForm = newCategoryFormModel("create", "")
-				a.mode = modeCreateCategory
-				return a, textinput.Blink
-			}
-		case "E":
-			if a.mode == modeList {
-				currentCat := a.list.GetCurrentCategory()
-				a.categoryForm = newCategoryFormModel("edit", currentCat)
-				a.mode = modeEditCategory
-				return a, textinput.Blink
-			}
-		case "D":
-			if a.mode == modeList {
-				currentCat := a.list.GetCurrentCategory()
-				hasProducts := false
-				for _, p := range a.data.Products {
-					if p.Category == currentCat {
-						hasProducts = true
-						break
-					}
-				}
-				if hasProducts {
-					a.message = "Kategorie enthält Produkte. Erst Produkte löschen oder verschieben."
-				} else {
-					a.deleteCategory(currentCat)
-					a.message = "Kategorie gelöscht"
-				}
+			if a.state == StateProjectView {
+				a.addNewProduct()
 				return a, nil
 			}
 		}
 
+	case SaveProductMsg:
+		a.saveEditedProduct(msg.Product)
+		return a, nil
+
+	case CancelEditMsg:
+		if a.state == StateProductEdit {
+			a.state = StateProjectView
+			a.restoreProjectViewState()
+		}
+		return a, nil
+
+	case DeleteProductMsg:
+		if a.state == StateProductEdit {
+			a.deleteDialog = NewDeleteDialogView()
+			a.state = StateDeleteDialog
+		}
+		return a, nil
+
+	case ConfirmDeleteMsg:
+		a.deleteCurrentProduct()
+		return a, nil
+
+	case CancelDeleteMsg:
+		if a.state == StateDeleteDialog {
+			a.state = StateProductEdit
+		}
+		return a, nil
+
 	case tea.WindowSizeMsg:
-		a.list.SetSize(msg.Width, msg.Height)
+		a.width = msg.Width
+		a.height = msg.Height
 	}
 
-	if a.mode == modeCreateCategory || a.mode == modeEditCategory {
-		var cmd tea.Cmd
-		a.categoryForm, cmd = a.categoryForm.Update(msg)
-		if a.categoryForm.submitting {
-			if a.mode == modeCreateCategory {
-				a.createCategory()
-			} else if a.mode == modeEditCategory {
-				a.editCategory()
-			}
-			a.mode = modeList
-			return a, nil
+	switch a.state {
+	case StateProjectView:
+		if a.projectView != nil {
+			model, cmd := a.projectView.Update(msg)
+			a.projectView = model.(*ProjectView)
+			return a, cmd
 		}
-		return a, cmd
+	case StateProjectList:
+		if a.projectList != nil {
+			model, cmd := a.projectList.Update(msg)
+			a.projectList = model.(*ProjectListView)
+			return a, cmd
+		}
+	case StateHelp:
+		if a.helpView != nil {
+			model, cmd := a.helpView.Update(msg)
+			a.helpView = model.(*HelpView)
+			return a, cmd
+		}
+	case StateProductEdit:
+		if a.productEditView != nil {
+			model, cmd := a.productEditView.Update(msg)
+			a.productEditView = model.(*ProductEditView)
+			return a, cmd
+		}
+	case StateDeleteDialog:
+		if a.deleteDialog != nil {
+			model, cmd := a.deleteDialog.Update(msg)
+			a.deleteDialog = model.(*DeleteDialogView)
+			return a, cmd
+		}
 	}
 
-	if a.mode == modeProjectList {
-		var cmd tea.Cmd
-		a.projectList, cmd = a.projectList.Update(msg)
-		if a.projectList.IsQuitting() {
-			selected := a.projectList.GetSelectedProject()
-			if selected != nil {
-				a.loadProject(selected.Name)
-			}
-			a.mode = modeList
-			return a, nil
-		}
-		return a, cmd
-	}
-
-	if a.mode == modeHelp {
-		var cmd tea.Cmd
-		a.help, cmd = a.help.Update(msg)
-		if a.help.IsQuitting() {
-			a.mode = modeList
-			return a, nil
-		}
-		return a, cmd
-	}
-
-	var cmd tea.Cmd
-
-	switch a.mode {
-	case modeCreate:
-		a.form, cmd = a.form.Update(msg)
-		if a.form.submitting {
-			product, err := a.form.GetProduct(a.data)
-			if err != nil {
-				a.message = "Fehler: " + err.Error()
-			} else {
-				a.data.Products = append(a.data.Products, product)
-				a.message = "Produkt erstellt"
-			}
-			a.list = newListModel(a.data, a.currentProject)
-			a.mode = modeList
-			if err := a.storage.Save(a.data); err != nil {
-				a.message = "Fehler beim Speichern: " + err.Error()
-			}
-			return a, nil
-		}
-		return a, cmd
-
-	case modeEdit:
-		a.form, cmd = a.form.Update(msg)
-		if a.form.submitting {
-			product, err := a.form.GetProduct(a.data)
-			if err != nil {
-				a.message = "Fehler: " + err.Error()
-			} else {
-				idx := a.list.list.Index()
-				if idx < len(a.data.Products) {
-					product.ID = a.data.Products[idx].ID
-					product.Completed = a.data.Products[idx].Completed
-					a.data.Products[idx] = product
-					a.message = "Produkt aktualisiert"
-				}
-			}
-			a.list = newListModel(a.data, a.currentProject)
-			a.mode = modeList
-			if err := a.storage.Save(a.data); err != nil {
-				a.message = "Fehler beim Speichern: " + err.Error()
-			}
-			return a, nil
-		}
-		return a, cmd
-
-	default:
-		var cmd tea.Cmd
-		a.list, cmd = a.list.Update(msg)
-		a.data = a.list.GetData()
-		if err := a.storage.Save(a.data); err != nil {
-			a.message = "Fehler beim Speichern: " + err.Error()
-		}
-		a.saveLastProduct()
-		return a, cmd
-	}
+	return a, nil
 }
 
 func (a *App) View() string {
-	if a.quitting {
-		return "Bis bald!\n"
+	var content string
+
+	switch a.state {
+	case StateProjectView:
+		if a.projectView != nil {
+			content = a.projectView.View()
+		}
+	case StateProjectList:
+		if a.projectList != nil {
+			content = a.projectList.View()
+		}
+	case StateHelp:
+		if a.helpView != nil {
+			content = a.helpView.View()
+		}
+	case StateProductEdit:
+		if a.productEditView != nil {
+			content = a.productEditView.View()
+		}
+	case StateDeleteDialog:
+		if a.deleteDialog != nil {
+			content = a.deleteDialog.View()
+		}
 	}
 
-	switch a.mode {
-	case modeCreate:
-		return TitleStyle.Render("Neues Produkt") + "\n\n" + a.form.View()
-	case modeEdit:
-		return TitleStyle.Render("Produkt bearbeiten") + "\n\n" + a.form.View()
-	case modeCreateCategory:
-		return TitleStyle.Render("Neue Kategorie") + "\n\n" + a.categoryForm.View()
-	case modeEditCategory:
-		return TitleStyle.Render("Kategorie bearbeiten") + "\n\n" + a.categoryForm.View()
-	case modeProjectList:
-		return a.projectList.View()
-	case modeHelp:
-		return a.help.View()
-	default:
-		return a.list.View() + "\n" + a.statusBar()
+	header := a.renderHeader()
+	footer := a.renderFooter()
+
+	return lipgloss.JoinVertical(lipgloss.Top, header, content+"\n", footer)
+}
+
+func (a *App) renderHeader() string {
+	header := headerStyle.Render("Van Planner - Projekt: " + a.projectName)
+
+	return headerBorderStyle.
+		Width(a.width).
+		Render(header)
+}
+
+func (a *App) renderFooter() string {
+	var shortcuts string
+
+	switch a.state {
+	case StateProjectView:
+		if a.projectView != nil {
+			shortcuts = a.projectView.GetShortcuts()
+		}
+	case StateProjectList:
+		if a.projectList != nil {
+			shortcuts = a.projectList.GetShortcuts()
+		}
+	case StateHelp:
+		if a.helpView != nil {
+			shortcuts = a.helpView.GetShortcuts()
+		}
+	}
+
+	return footerStyle.
+		Width(a.width).
+		Render(shortcuts)
+}
+
+func (a *App) SetProjectName(name string) {
+	a.projectName = name
+}
+
+func (a *App) GetCurrentState() AppState {
+	return a.state
+}
+
+func (a *App) GetProjectView() *ProjectView {
+	return a.projectView
+}
+
+func (a *App) GetProjectList() *ProjectListView {
+	return a.projectList
+}
+
+func (a *App) SetProjectList(pl *ProjectListView) {
+	a.projectList = pl
+}
+
+func (a *App) SetSaveProjectCmd(cmd func() tea.Cmd) {
+	a.saveProjectCmd = cmd
+}
+
+func (a *App) restoreProjectViewState() {
+	if a.projectView != nil {
+		a.projectView.cursorIndex = a.cursorIndex
+		a.projectView.viewport.YOffset = a.viewportOffset
+		a.projectView.horizontalOffset = a.horizontalOffset
 	}
 }
 
-func (a *App) statusBar() string {
-	completed := 0
-	for _, p := range a.data.Products {
-		if p.Completed {
-			completed++
-		}
-	}
-
-	status := StatusBarStyle.Render(
-		fmt.Sprintf(" %d/%d erledigt ", completed, len(a.data.Products)),
-	)
-
-	help := HelpStyle.Render(GetContextualHelp(a.mode))
-
-	if a.message != "" {
-		return status + "\n\n" + a.message + "\n\n" + help
-	}
-
-	return status + "\n" + help
-}
-
-func (a *App) createCategory() {
-	name := a.categoryForm.GetCategoryName()
-	if name == "" {
-		a.message = "Fehler: Kategorienname ist erforderlich"
+func (a *App) saveEditedProduct(product model.Product) {
+	if a.projectView == nil || a.projectView.project == nil {
 		return
 	}
 
-	for _, cat := range a.data.Categories {
-		if cat == name {
-			a.message = "Fehler: Kategorie existiert bereits"
-			return
-		}
+	products := a.projectView.project.Products
+	if a.cursorIndex < 0 || a.cursorIndex >= len(products) {
+		return
 	}
 
-	a.data.Categories = append(a.data.Categories, name)
-	a.list = newListModel(a.data, a.currentProject)
-	a.message = "Kategorie erstellt"
-	if err := a.storage.Save(a.data); err != nil {
-		a.message = "Fehler beim Speichern: " + err.Error()
+	products[a.cursorIndex] = product
+	a.projectView.project.Products = products
+
+	a.state = StateProjectView
+	a.restoreProjectViewState()
+
+	if a.saveProjectCmd != nil {
+		a.saveProjectCmd()
 	}
 }
 
-func (a *App) editCategory() {
-	newName := a.categoryForm.GetCategoryName()
-	if newName == "" {
-		a.message = "Fehler: Kategorienname ist erforderlich"
+func (a *App) addNewProduct() {
+	if a.projectView == nil || a.projectView.project == nil {
 		return
 	}
 
-	oldName := a.list.GetCurrentCategory()
-	if oldName == newName {
-		a.message = "Keine Änderung"
-		return
+	products := a.projectView.project.Products
+	currentIndex := a.projectView.cursorIndex
+
+	newProduct := model.Product{
+		Name:          "Neues Produkt",
+		Category:      "",
+		EstimatedCost: 0.0,
+		ActualCost:    0.0,
+		ShippingCost:  0.0,
+		Count:         nil,
+		ShopLink:      "",
+		Notes:         "",
+		Completed:     false,
 	}
 
-	for _, cat := range a.data.Categories {
-		if cat == newName {
-			a.message = "Fehler: Kategorie existiert bereits"
-			return
+	if len(products) > 0 && currentIndex >= 0 && currentIndex < len(products) {
+		newProduct.Category = products[currentIndex].Category
+		newProduct.Index = products[currentIndex].Index + 1
+
+		for i := currentIndex + 1; i < len(products); i++ {
+			products[i].Index++
 		}
-	}
 
-	for i, cat := range a.data.Categories {
-		if cat == oldName {
-			a.data.Categories[i] = newName
-			break
+		newProducts := make([]model.Product, len(products)+1)
+		copy(newProducts, products[:currentIndex+1])
+		newProducts[currentIndex+1] = newProduct
+		copy(newProducts[currentIndex+2:], products[currentIndex+1:])
+
+		products = newProducts
+		a.cursorIndex = currentIndex + 1
+	} else {
+		if len(products) > 0 {
+			newProduct.Index = products[len(products)-1].Index + 1
+		} else {
+			newProduct.Index = 1
 		}
+		products = append(products, newProduct)
+		a.cursorIndex = len(products) - 1
 	}
 
-	for i := range a.data.Products {
-		if a.data.Products[i].Category == oldName {
-			a.data.Products[i].Category = newName
-		}
-	}
+	a.projectView.project.Products = products
+	a.productEditView = NewProductEditView(newProduct, a.projectView.project.Categories)
+	a.viewportOffset = a.projectView.viewport.YOffset
+	a.horizontalOffset = a.projectView.horizontalOffset
+	a.state = StateProductEdit
 
-	a.list = newListModel(a.data, a.currentProject)
-	a.message = "Kategorie aktualisiert"
-	if err := a.storage.Save(a.data); err != nil {
-		a.message = "Fehler beim Speichern: " + err.Error()
+	if a.saveProjectCmd != nil {
+		a.saveProjectCmd()
 	}
 }
 
-func (a *App) deleteCategory(name string) {
-	for i, cat := range a.data.Categories {
-		if cat == name {
-			a.data.Categories = append(a.data.Categories[:i], a.data.Categories[i+1:]...)
-			break
-		}
-	}
-
-	a.list = newListModel(a.data, a.currentProject)
-	if err := a.storage.Save(a.data); err != nil {
-		a.message = "Fehler beim Speichern: " + err.Error()
-	}
-}
-
-func (a *App) loadProject(name string) {
-	data, err := a.projectManager.LoadProject(name)
-	if err != nil {
-		a.message = "Fehler beim Laden: " + err.Error()
+func (a *App) deleteCurrentProduct() {
+	if a.projectView == nil || a.projectView.project == nil {
 		return
 	}
 
-	config, err := a.projectManager.LoadProjectConfig(name)
-	if err != nil {
-		a.message = "Fehler beim Laden der Config: " + err.Error()
+	products := a.projectView.project.Products
+	if a.cursorIndex < 0 || a.cursorIndex >= len(products) {
 		return
 	}
 
-	a.data = data
-	a.currentProject = name
-	a.list = newListModel(data, name)
-	a.storage = storage.NewJSONStorage(fmt.Sprintf("%s/%s.json", storage.ProjectsDir, name))
-	a.message = "Projekt geladen: " + name
+	newProducts := make([]model.Product, len(products)-1)
+	copy(newProducts, products[:a.cursorIndex])
+	copy(newProducts[a.cursorIndex:], products[a.cursorIndex+1:])
 
-	if config.LastProductID != "" {
-		for i, product := range a.data.Products {
-			if product.ID == config.LastProductID {
-				a.list.list.Select(i)
-				break
-			}
-		}
+	for i := a.cursorIndex; i < len(newProducts); i++ {
+		newProducts[i].Index--
 	}
 
-	appConfig := storage.AppConfig{LastProject: name}
-	if err := a.projectManager.SaveAppConfig(appConfig); err != nil {
-		a.message = "Fehler beim Speichern der Config: " + err.Error()
-	}
-}
+	a.projectView.project.Products = newProducts
 
-func (a *App) saveLastProduct() {
-	if len(a.data.Products) == 0 {
-		return
+	if a.cursorIndex >= len(newProducts) && len(newProducts) > 0 {
+		a.cursorIndex = len(newProducts) - 1
 	}
 
-	idx := a.list.list.Index()
-	if idx >= len(a.data.Products) {
-		return
-	}
+	a.state = StateProjectView
+	a.restoreProjectViewState()
 
-	config := model.ProjectConfig{
-		LastProductID: a.data.Products[idx].ID,
-	}
-
-	if err := a.projectManager.SaveProjectConfig(a.currentProject, config); err != nil {
-		a.message = "Fehler beim Speichern der Config: " + err.Error()
+	if a.saveProjectCmd != nil {
+		a.saveProjectCmd()
 	}
 }
