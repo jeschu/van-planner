@@ -1,6 +1,14 @@
 package ui
 
-import "github.com/charmbracelet/lipgloss"
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/charmbracelet/lipgloss"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
+)
 
 var (
 	sunYellow  = lipgloss.Color("214")
@@ -119,3 +127,27 @@ var (
 				Foreground(grassGreen).
 				Bold(true)
 )
+
+func pad(s string, w int) string {
+	var sb strings.Builder
+
+	l := utf8.RuneCountInString(s)
+	if l <= w {
+		sb.WriteString(s)
+		sb.WriteString(strings.Repeat(" ", w-l))
+	} else {
+		sb.WriteString(s[:w-1])
+		sb.WriteString("…")
+	}
+	return sb.String()
+}
+
+var (
+	ds = strings.Repeat("#", 1000)
+)
+
+func money(value float64, len int) string {
+	p := message.NewPrinter(language.German)
+	f := fmt.Sprintf("%%%d.2f €", len-3)
+	return p.Sprintf(f, value)
+}

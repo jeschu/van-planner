@@ -6,8 +6,17 @@ import (
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-
+	. "github.com/jens/van-planner/internal/logger"
 	"github.com/jens/van-planner/internal/model"
+)
+
+const (
+	wKosten = 20
+	wName   = 40
+)
+
+var (
+	logger = NewLogger("ui")
 )
 
 type ProjectView struct {
@@ -20,11 +29,7 @@ type ProjectView struct {
 }
 
 func NewProjectView(project *model.Project) *ProjectView {
-	vp := viewport.New(80, 20)
-	return &ProjectView{
-		project:  project,
-		viewport: vp,
-	}
+	return &ProjectView{project: project, viewport: viewport.New(80, 20)}
 }
 
 func (p *ProjectView) Init() tea.Cmd {
@@ -114,22 +119,26 @@ func (p *ProjectView) renderCategory(category string, products []model.Product) 
 		}
 
 		name := product.Name
-		if product.Count != nil && *product.Count > 0 {
+		if product.Count != nil && *product.Count > 1 {
 			name = fmt.Sprintf("%dx %s", *product.Count, name)
 		}
 
 		link := product.ShopLink
-		if len(link) > 50 {
-			link = link[:47] + "..."
-		}
-
-		line := fmt.Sprintf("%s%-40s %12s %14s %-50s",
+		_ = fmt.Sprintf("%s%-40s %12s %14s %-50s",
 			cursor,
 			name,
 			fmt.Sprintf("%.2f €", product.EstimatedCost),
 			fmt.Sprintf("%.2f €", product.ActualCost),
 			linkStyle.Render(link))
-		sb.WriteString(line + "\n")
+		sb.WriteString(cursor)
+		sb.WriteString(pad(product.Name, wName))
+		sb.WriteString(" ")
+		sb.WriteString(money(product.EstimatedCost, wKosten))
+		sb.WriteString(" ")
+		sb.WriteString(money(product.ActualCost, wKosten))
+		sb.WriteString(" ")
+		sb.WriteString(pad(product.ShopLink, p.width-wName-wKosten-wKosten-3))
+		sb.WriteString("\n")
 
 		categorySumEstimated += product.EstimatedCost
 		categorySumActual += product.ActualCost
@@ -142,44 +151,41 @@ func (p *ProjectView) renderCategory(category string, products []model.Product) 
 
 func (p *ProjectView) renderTableHeader() string {
 	var sb strings.Builder
-	header := fmt.Sprintf("  %-40s %12s %14s %-50s",
-		tableHeaderStyle.Render("Name"),
-		tableHeaderStyle.Render("Kosten geschätzt"),
-		tableHeaderStyle.Render("Kosten tatsächlich"),
-		tableHeaderStyle.Render("Link"))
-	sb.WriteString(header)
-	return sb.String()
+	sb.WriteString(pad(" Name", wName))
+	sb.WriteString(" ")
+	sb.WriteString(pad("Kosten geschätzt", wKosten))
+	sb.WriteString(" ")
+	sb.WriteString(pad("Kosten tatsächlich", wKosten))
+	sb.WriteString(" ")
+	sb.WriteString(pad("Link", p.width-wName-wKosten-wKosten-3))
+	return tableHeaderStyle.Render(sb.String())
 }
 
 func (p *ProjectView) renderSumRow(estimated, actual float64) string {
-	return fmt.Sprintf("  %-40s %12s %14s %-50s",
-		tableSumStyle.Render("Summe"),
-		tableSumStyle.Render(fmt.Sprintf("%.2f €", estimated)),
-		tableSumStyle.Render(fmt.Sprintf("%.2f €", actual)),
-		"")
+	var sb strings.Builder
+	sb.WriteString(strings.Repeat(" ", wName-4))
+	sb.WriteString("Summe:")
+	sb.WriteString(money(estimated, wKosten))
+	sb.WriteString(" ")
+	sb.WriteString(money(actual, wKosten))
+	return tableSumStyle.Render(sb.String())
 }
 
 func (p *ProjectView) renderTotalSum() string {
-	var sb strings.Builder
-	sb.WriteString("\n\n")
-
 	totalEstimated := 0.0
 	totalActual := 0.0
 	for _, product := range p.project.Products {
 		totalEstimated += product.EstimatedCost
 		totalActual += product.ActualCost
 	}
-
-	sb.WriteString(totalSumStyle.Render("Gesamtsumme"))
-	sb.WriteString("\n")
-	sb.WriteString(fmt.Sprintf("  %-40s %12s %14s %-50s",
-		"",
-		totalSumStyle.Render(fmt.Sprintf("%.2f €", totalEstimated)),
-		totalSumStyle.Render(fmt.Sprintf("%.2f €", totalActual)),
-		""))
-	sb.WriteString("\n")
-
-	return sb.String()
+	var sb strings.Builder
+	sb.WriteString("\n\n")
+	sb.WriteString(strings.Repeat(" ", wName-11))
+	sb.WriteString("Gesamtsumme:")
+	sb.WriteString(money(totalEstimated, wKosten))
+	sb.WriteString(" ")
+	sb.WriteString(money(totalActual, wKosten))
+	return totalSumStyle.Render(sb.String())
 }
 
 func (p *ProjectView) getProductStartIndex(category string) int {
@@ -199,8 +205,9 @@ func (p *ProjectView) GetShortcuts() string {
 
 func (p *ProjectView) scrollViewport() {
 	targetLine := p.getCursorLineNumber()
-
-	if targetLine < p.viewport.YOffset+2 {
+	if targetLine == 4 {
+		p.viewport.YOffset = 0
+	} else if targetLine < p.viewport.YOffset+2 {
 		if targetLine > 2 {
 			p.viewport.YOffset = targetLine - 1
 		} else {
