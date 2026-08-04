@@ -1,6 +1,11 @@
 package ui
 
 import (
+	"fmt"
+	"log"
+	"os/exec"
+	"runtime"
+
 	"github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
@@ -107,6 +112,15 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				product := a.projectView.project.Products[a.projectView.cursorIndex]
 				a.productEditView = NewProductEditView(product, a.projectView.project.Categories)
 				a.state = StateProductEdit
+				return a, nil
+			}
+		case "l":
+			if a.state == StateProjectView {
+				product := a.projectView.project.Products[a.projectView.cursorIndex]
+				link := product.ShopLink
+				if link != "" {
+					openLink(link)
+				}
 				return a, nil
 			}
 		case "n":
@@ -386,5 +400,23 @@ func (a *App) deleteCurrentProduct() {
 
 	if a.saveProjectCmd != nil {
 		a.saveProjectCmd()
+	}
+}
+
+func openLink(url string) {
+	var err error
+	goos := runtime.GOOS
+	switch goos {
+	case "linux":
+		err = exec.Command("xdg-open", url).Start()
+	case "windows":
+		err = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+	case "darwin":
+		err = exec.Command("open", url).Start()
+	default:
+		err = fmt.Errorf("unsupported platform ('%s')", goos)
+	}
+	if err != nil {
+		log.Fatal(err)
 	}
 }

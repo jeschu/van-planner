@@ -119,29 +119,27 @@ func (p *ProjectView) renderCategory(category string, products []model.Product) 
 		}
 
 		name := product.Name
+		estimatedCost := product.EstimatedCost
+		actualCost := product.ActualCost
 		if product.Count != nil && *product.Count > 1 {
-			name = fmt.Sprintf("%dx %s", *product.Count, name)
+			count := *product.Count
+			name = fmt.Sprintf("%dx %s", count, name)
+			estimatedCost *= float64(count)
+			actualCost *= float64(count)
 		}
 
-		link := product.ShopLink
-		_ = fmt.Sprintf("%s%-40s %12s %14s %-50s",
-			cursor,
-			name,
-			fmt.Sprintf("%.2f €", product.EstimatedCost),
-			fmt.Sprintf("%.2f €", product.ActualCost),
-			linkStyle.Render(link))
 		sb.WriteString(cursor)
-		sb.WriteString(pad(product.Name, wName))
+		sb.WriteString(pad(name, wName))
 		sb.WriteString(" ")
-		sb.WriteString(money(product.EstimatedCost, wKosten))
+		sb.WriteString(money(estimatedCost, wKosten))
 		sb.WriteString(" ")
-		sb.WriteString(money(product.ActualCost, wKosten))
+		sb.WriteString(money(actualCost, wKosten))
 		sb.WriteString(" ")
-		sb.WriteString(pad(product.ShopLink, p.width-wName-wKosten-wKosten-3))
+		sb.WriteString(linkStyle.Render(pad(product.ShopLink, p.width-wName-wKosten-wKosten-3)))
 		sb.WriteString("\n")
 
-		categorySumEstimated += product.EstimatedCost
-		categorySumActual += product.ActualCost
+		categorySumEstimated += estimatedCost
+		categorySumActual += actualCost
 	}
 
 	sb.WriteString(p.renderSumRow(categorySumEstimated, categorySumActual))
@@ -175,8 +173,14 @@ func (p *ProjectView) renderTotalSum() string {
 	totalEstimated := 0.0
 	totalActual := 0.0
 	for _, product := range p.project.Products {
-		totalEstimated += product.EstimatedCost
-		totalActual += product.ActualCost
+		estimatedCost := product.EstimatedCost
+		actualCost := product.ActualCost
+		if product.Count != nil && *product.Count > 1 {
+			estimatedCost *= float64(*product.Count)
+			actualCost *= float64(*product.Count)
+		}
+		totalEstimated += estimatedCost
+		totalActual += actualCost
 	}
 	var sb strings.Builder
 	sb.WriteString("\n\n")
